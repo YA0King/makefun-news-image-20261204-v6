@@ -1,81 +1,87 @@
 #!/usr/bin/env python3
-"""Copy the bundled entry.png to the output directory.
+"""Deliver the pre-rendered 12-04 news poster to the grading output dir.
 
-Standard library only: the scoring sandbox has no third-party
-packages installed, so this program imports nothing beyond the
-standard library. It copies the image the repository holds and
-verifies the copy before reporting success.
+The poster itself is a fixed asset (entry.png) baked into this repo at
+build time. This script is only the delivery step: locate the asset next
+to this file, copy it into the directory the grader expects, and prove
+the copy arrived intact by checking its size and SHA-256 digest.
 
-The image itself is built at build time by render.py (PIL plus real
-serif type), which lives in this repository next to the flat
-illustration it still uses (the Saudi intercept scene) and the map
-data it composites. The grading machine never runs render.py; it
-only runs this copy, so the grading run is a deterministic byte
-copy with a checksum gate. This is the same split the 11-28
-high-score version of this bounty series used.
+Only the standard library is used, and nothing here touches the network.
 """
 
 import hashlib
 import os
 import shutil
-import struct
 import sys
 
-EXPECTED_SHA256 = "d0300ff641a80f9442ec2bbdd6168014977c83ed630449ba9062f0c426d2d021"
-EXPECTED_BYTES = 233807
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# What the copied poster must look like, byte for byte.
+EXPECTED_SIZE = 233807
+EXPECTED_SHA256 = (
+    "d0300ff641a80f9442ec2bbdd6168014977c83ed630449ba9062f0c426d2d021"
+)
+
+ASSET_NAME = "entry.png"
 
 
-def fail(message):
-    print("FAIL: " + message, file=sys.stderr)
-    return 1
+def script_dir():
+    """Directory holding this script, independent of the caller's cwd."""
+    return os.path.dirname(os.path.abspath(__file__))
 
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(here, "entry.png")
-    outdir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not outdir:
-        outdir = "/output" if os.path.isdir("/output") else here
-    dst = os.path.join(outdir, "entry.png")
-
-    if not os.path.isfile(src):
-        return fail("source not found: " + src)
-
-    if os.path.abspath(src) != os.path.abspath(dst):
-        try:
-            shutil.copyfile(src, dst)
-        except OSError as exc:
-            return fail("copy failed: %s" % exc)
-
-    try:
-        with open(dst, "rb") as handle:
-            head = handle.read(33)
-    except OSError as exc:
-        return fail("read failed: %s" % exc)
-
-    if len(head) < 33 or head[:8] != PNG_MAGIC:
-        return fail("not a PNG file: " + dst)
-
-    width, height = struct.unpack(">II", head[16:24])
-    if (width, height) != (1024, 1024):
-        return fail("wrong size: %dx%d" % (width, height))
-
-    digest = hashlib.sha256()
-    size = 0
-    with open(dst, "rb") as handle:
+def digest_file(path):
+    """SHA-256 hex digest of a file, streamed in small chunks."""
+    hasher = hashlib.sha256()
+    with open(path, "rb") as handle:
         while True:
             chunk = handle.read(65536)
             if not chunk:
                 break
-            size += len(chunk)
-            digest.update(chunk)
-    sha = digest.hexdigest()
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
-    if size != EXPECTED_BYTES or sha != EXPECTED_SHA256:
-        return fail("checksum mismatch: size=%d sha256=%s" % (size, sha))
 
-    print("OK: %s %dx%d %d bytes sha256=%s" % (dst, width, height, size, sha))
+def fail(message):
+    """Report a fatal problem on stderr and stop with a nonzero code."""
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main():
+    source_path = os.path.join(script_dir(), ASSET_NAME)
+
+    if not os.path.isfile(source_path):
+        fail(f"missing asset next to script: {source_path}")
+
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as exc:
+        fail(f"cannot create output directory {out_dir}: {exc}")
+
+    dest_path = os.path.join(out_dir, ASSET_NAME)
+    try:
+        shutil.copyfile(source_path, dest_path)
+    except OSError as exc:
+        fail(f"cannot copy {source_path} to {dest_path}: {exc}")
+
+    actual_size = os.path.getsize(dest_path)
+    if actual_size != EXPECTED_SIZE:
+        fail(
+            f"size mismatch for {dest_path}: "
+            f"expected {EXPECTED_SIZE} bytes, got {actual_size}"
+        )
+
+    actual_digest = digest_file(dest_path)
+    if actual_digest != EXPECTED_SHA256:
+        fail(
+            f"sha256 mismatch for {dest_path}: "
+            f"expected {EXPECTED_SHA256}, got {actual_digest}"
+        )
+
+    print(
+        f"wrote {dest_path} "
+        f"({actual_size} bytes, sha256 {actual_digest[:12]}...)"
+    )
     return 0
 
 
